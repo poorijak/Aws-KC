@@ -24,6 +24,18 @@ def sendNotificationToN8n(String status, String stageName) {
     }
 }
 
+def withDeploySsh(Closure body) {
+    def tempDir = pwd(tmp: true)
+    dir(tempDir) {
+        writeFile file: 'aws-kc-known-hosts', text: "${env.DEPLOY_HOST_ENTRY}\n"
+    }
+    withEnv(["DEPLOY_KNOWN_HOSTS=${tempDir}/aws-kc-known-hosts"]) {
+        sshagent(credentials: [env.SSH_CREDENTIALS_ID]) {
+            body()
+        }
+    }
+}
+
 pipeline {
     agent any
 
@@ -42,6 +54,7 @@ pipeline {
         SSH_CREDENTIALS_ID        = 'remote-deploy-aws-kc'
         REMOTE_USER               = 'deploy'
         REMOTE_HOST_IP            = '192.168.1.72'
+        DEPLOY_HOST_ENTRY         = '192.168.1.72 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBYTu3/WzIkv2YWUkd5Ls5ktC0bAxbBdoLJAJQrG7i+T'
     }
 
     parameters {
@@ -88,9 +101,10 @@ pipeline {
 
         stage('Deploy to Server') {
             steps {
-                sshagent(credentials: [env.SSH_CREDENTIALS_ID]) {
+                withDeploySsh {
                     sh '''
-                        |ssh -o BatchMode=yes "$REMOTE_USER@$REMOTE_HOST_IP" \\
+                        |ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \\
+                        |    -o 'UserKnownHostsFile="'"$DEPLOY_KNOWN_HOSTS"'"' "$REMOTE_USER@$REMOTE_HOST_IP" \\
                         |    sh -se -- "$DOCKER_REPO:$IMAGE_TAG" "$APP_NAME" "$HOST_PORT" <<'REMOTE'
                         |image=$1
                         |app=$2
@@ -111,9 +125,10 @@ pipeline {
 
         stage('Health Check') {
             steps {
-                sshagent(credentials: [env.SSH_CREDENTIALS_ID]) {
+                withDeploySsh {
                     sh '''
-                        |ssh -o BatchMode=yes "$REMOTE_USER@$REMOTE_HOST_IP" \\
+                        |ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \\
+                        |    -o 'UserKnownHostsFile="'"$DEPLOY_KNOWN_HOSTS"'"' "$REMOTE_USER@$REMOTE_HOST_IP" \\
                         |    curl --retry 5 --retry-delay 3 --retry-connrefused -fsS \\
                         |    --max-time 10 "http://127.0.0.1:$HOST_PORT/" > /dev/null
                     '''.stripMargin()
