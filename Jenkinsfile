@@ -10,7 +10,7 @@ def sendNotificationToN8n(String status, String stageName, String imageTag) {
         build    : env.BUILD_NUMBER,
         image    : "${env.DOCKER_REPO}:${imageTag}",
         container: env.APP_NAME,
-        url      : "http://127.0.0.1:${env.HOST_PORT}/",
+        url      : "http://${env.REMOTE_HOST_IP}:${env.HOST_PORT}/",
         timestamp: new Date().format("yyyy-MM-dd'T'HH:mm:ssXXX")
     ]
 
@@ -46,10 +46,11 @@ def deployImage() {
         sh '''
             |ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \\
             |    -o 'UserKnownHostsFile="'"$DEPLOY_KNOWN_HOSTS"'"' "$REMOTE_USER@$REMOTE_HOST_IP" \\
-            |    sh -se -- "$DOCKER_REPO:$IMAGE_TAG" "$APP_NAME" "$HOST_PORT" <<'REMOTE'
+            |    sh -se -- "$DOCKER_REPO:$IMAGE_TAG" "$APP_NAME" "$HOST_PORT" "$REMOTE_HOST_IP" <<'REMOTE'
             |image=$1
             |app=$2
             |port=$3
+            |bind_ip=$4
             |
             |echo "Deploying $image as $app..."
             |docker pull "$image"
@@ -57,7 +58,7 @@ def deployImage() {
             |    docker stop "$app"
             |    docker rm "$app"
             |fi
-            |docker run -d --name "$app" -p "127.0.0.1:$port:3000" \\
+            |docker run -d --name "$app" -p "$bind_ip:$port:3000" \\
             |    -e TZ=Asia/Bangkok --restart unless-stopped "$image"
             |docker ps --filter "name=$app" --format 'table {{.Names}}\\t{{.Image}}\\t{{.Status}}'
             |REMOTE
@@ -72,7 +73,7 @@ def checkAppHealth() {
             |ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \\
             |    -o 'UserKnownHostsFile="'"$DEPLOY_KNOWN_HOSTS"'"' "$REMOTE_USER@$REMOTE_HOST_IP" \\
             |    curl --retry 5 --retry-delay 3 --retry-connrefused -fsS \\
-            |    --max-time 10 "http://127.0.0.1:$HOST_PORT/" > /dev/null
+            |    --max-time 10 "http://$REMOTE_HOST_IP:$HOST_PORT/" > /dev/null
         '''.stripMargin()
     }
 }
