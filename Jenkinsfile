@@ -1,10 +1,14 @@
-def sendNotificationToN8n(String status, String stageName) {
+// =================================================================
+// HELPER FUNCTION: ส่ง Notification ไปยัง n8n Webhook
+// =================================================================
+
+def sendNotificationToN8n(String status, String stageName, String imageTag) {
     def payload = [
         project  : env.JOB_NAME,
         stage    : stageName,
         status   : status,
         build    : env.BUILD_NUMBER,
-        image    : "${env.DOCKER_REPO}:${env.IMAGE_TAG ?: 'N/A'}",
+        image    : "${env.DOCKER_REPO}:${imageTag}",
         container: env.APP_NAME,
         url      : "http://127.0.0.1:${env.HOST_PORT}/",
         timestamp: new Date().format("yyyy-MM-dd'T'HH:mm:ssXXX")
@@ -18,6 +22,7 @@ def sendNotificationToN8n(String status, String stageName) {
                         requestBody: groovy.json.JsonOutput.toJson(payload),
                         url: env.N8N_WEBHOOK_URL,
                         validResponseCodes: '200:299'
+            echo "n8n webhook (${status}) sent successfully."
         }
     } catch (err) {
         echo "Failed to send n8n webhook (${status}): ${err}"
@@ -35,6 +40,46 @@ def withDeploySsh(Closure body) {
         }
     }
 }
+
+def deployImage() {
+    withDeploySsh {
+        sh '''
+            |ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \\
+            |    -o 'UserKnownHostsFile="'"$DEPLOY_KNOWN_HOSTS"'"' "$REMOTE_USER@$REMOTE_HOST_IP" \\
+            |    sh -se -- "$DOCKER_REPO:$IMAGE_TAG" "$APP_NAME" "$HOST_PORT" <<'REMOTE'
+            |image=$1
+            |app=$2
+            |port=$3
+            |
+            |echo "Deploying $image as $app..."
+            |docker pull "$image"
+            |if docker container inspect "$app" >/dev/null 2>&1; then
+            |    docker stop "$app"
+            |    docker rm "$app"
+            |fi
+            |docker run -d --name "$app" -p "127.0.0.1:$port:3000" \\
+            |    -e TZ=Asia/Bangkok --restart unless-stopped "$image"
+            |docker ps --filter "name=$app" --format 'table {{.Names}}\\t{{.Image}}\\t{{.Status}}'
+            |REMOTE
+        '''.stripMargin()
+    }
+}
+
+def checkAppHealth() {
+    echo "Verifying application is responding on ${env.REMOTE_HOST_IP}:${env.HOST_PORT}"
+    withDeploySsh {
+        sh '''
+            |ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \\
+            |    -o 'UserKnownHostsFile="'"$DEPLOY_KNOWN_HOSTS"'"' "$REMOTE_USER@$REMOTE_HOST_IP" \\
+            |    curl --retry 5 --retry-delay 3 --retry-connrefused -fsS \\
+            |    --max-time 10 "http://127.0.0.1:$HOST_PORT/" > /dev/null
+        '''.stripMargin()
+    }
+}
+
+// =================================================================
+// PIPELINE
+// =================================================================
 
 pipeline {
     agent any
@@ -66,6 +111,7 @@ pipeline {
         stage('Checkout') {
             when { expression { params.ACTION == 'Build & Deploy' } }
             steps {
+                echo 'Checking out code...'
                 checkout scm
             }
         }
@@ -78,7 +124,10 @@ pipeline {
                     env.IMAGE_TAG = sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()
 
                     docker.withRegistry('https://index.docker.io/v1/', env.DOCKER_HUB_CREDENTIALS_ID) {
+                        echo "Building image: ${env.DOCKER_REPO}:${env.IMAGE_TAG}"
                         def image = docker.build("${env.DOCKER_REPO}:${env.IMAGE_TAG}", '.')
+
+                        echo 'Pushing images to Docker Hub...'
                         image.push()
                         image.push('latest')
                     }
@@ -86,7 +135,26 @@ pipeline {
             }
         }
 
-        stage('Select Rollback Image') {
+        stage('Deploy to Server') {
+            when { expression { params.ACTION == 'Build & Deploy' } }
+            steps {
+                deployImage()
+            }
+            post {
+                success {
+                    sendNotificationToN8n('success', 'Deploy to Server', env.IMAGE_TAG)
+                }
+            }
+        }
+
+        stage('Health Check') {
+            when { expression { params.ACTION == 'Build & Deploy' } }
+            steps {
+                checkAppHealth()
+            }
+        }
+
+        stage('Execute Rollback') {
             when { expression { params.ACTION == 'Rollback' } }
             steps {
                 script {
@@ -96,62 +164,28 @@ pipeline {
                     }
                     env.IMAGE_TAG = tag
                 }
+                deployImage()
+                checkAppHealth()
             }
-        }
-
-        stage('Deploy to Server') {
-            steps {
-                withDeploySsh {
-                    sh '''
-                        |ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \\
-                        |    -o 'UserKnownHostsFile="'"$DEPLOY_KNOWN_HOSTS"'"' "$REMOTE_USER@$REMOTE_HOST_IP" \\
-                        |    sh -se -- "$DOCKER_REPO:$IMAGE_TAG" "$APP_NAME" "$HOST_PORT" <<'REMOTE'
-                        |image=$1
-                        |app=$2
-                        |port=$3
-                        |
-                        |docker pull "$image"
-                        |if docker container inspect "$app" >/dev/null 2>&1; then
-                        |    docker stop "$app"
-                        |    docker rm "$app"
-                        |fi
-                        |docker run -d --name "$app" -p "127.0.0.1:$port:3000" \\
-                        |    -e TZ=Asia/Bangkok --restart unless-stopped "$image"
-                        |REMOTE
-                    '''.stripMargin()
-                }
-            }
-        }
-
-        stage('Health Check') {
-            steps {
-                withDeploySsh {
-                    sh '''
-                        |ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \\
-                        |    -o 'UserKnownHostsFile="'"$DEPLOY_KNOWN_HOSTS"'"' "$REMOTE_USER@$REMOTE_HOST_IP" \\
-                        |    curl --retry 5 --retry-delay 3 --retry-connrefused -fsS \\
-                        |    --max-time 10 "http://127.0.0.1:$HOST_PORT/" > /dev/null
-                    '''.stripMargin()
+            post {
+                success {
+                    sendNotificationToN8n('success', 'Rollback', env.IMAGE_TAG)
                 }
             }
         }
     }
 
     post {
-        success {
-            script {
-                def stageName = params.ACTION == 'Rollback' ? 'Rollback' : 'Deploy to Server'
-                sendNotificationToN8n('success', stageName)
-            }
-        }
         failure {
-            sendNotificationToN8n('failed', 'Pipeline Failed')
+            sendNotificationToN8n('failed', 'Pipeline Failed', env.IMAGE_TAG ?: 'N/A')
         }
         cleanup {
             script {
                 if (params.ACTION == 'Build & Deploy' && env.IMAGE_TAG) {
+                    echo 'Cleaning up AWS-KC Docker images on the Jenkins agent...'
                     sh 'docker image rm "$DOCKER_REPO:$IMAGE_TAG" "$DOCKER_REPO:latest" || true'
                 }
+                echo 'Cleaning up workspace...'
                 cleanWs()
             }
         }
