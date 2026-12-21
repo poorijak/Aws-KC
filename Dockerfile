@@ -1,10 +1,15 @@
-FROM node:24-bookworm-slim AS build
+FROM node:24-bookworm-slim AS dependencies
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 
+FROM dependencies AS development
+EXPOSE 3000
+CMD ["npm", "run", "dev", "--", "--hostname", "0.0.0.0"]
+
+FROM dependencies AS build
 COPY . .
 RUN npm run check:data && AWS_LEARNING_STANDALONE=1 npm run build
 

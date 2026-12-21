@@ -1,19 +1,22 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-const { categories } = JSON.parse(await readFile(new URL("../src/data/cloud-foundations.json", import.meta.url), "utf8"));
-assert.equal(categories.length, 12);
+const { categories } = JSON.parse(await readFile(new URL("../src/data/data.json", import.meta.url), "utf8"));
+assert.deepEqual(
+  categories.map(({ id, title, topics }) => [id, title, topics.length]),
+  [["cloud-foundations", "Cloud Foundations", 12], ["linux", "Linux", 14]],
+);
 
 const questionIds = new Set();
-const categoryIds = new Set();
+const topicIds = new Set();
 const formats = [0, 0, 0, 0];
 const nonempty = (value) => typeof value === "string" && Boolean(value.trim());
 const hasThai = (value) => nonempty(value) && /[ก-๙]/.test(value);
 
-for (const { id, title, questions } of categories) {
+for (const { id, title, questions } of categories.flatMap(({ topics }) => topics)) {
   assert.match(id, /^[a-z0-9]+(?:-[a-z0-9]+)*$/);
-  assert(!categoryIds.has(id), id);
-  categoryIds.add(id);
+  assert(!topicIds.has(id), id);
+  topicIds.add(id);
   assert(nonempty(title), id);
   assert.equal(questions.length, 5, id);
 
@@ -33,5 +36,5 @@ for (const { id, title, questions } of categories) {
   }
 }
 
-assert.deepEqual(formats, [0, 40, 16, 4]);
-console.log("Validated 12 categories and 60 questions with English text, Thai translations, and valid answer keys.");
+assert.deepEqual(formats, [0, 97, 27, 6]);
+console.log("Validated 2 categories, 26 topics, and 130 questions with English text, Thai translations, and valid answer keys.");
